@@ -132,3 +132,23 @@ body {
   border-radius: 8px;
   cursor: pointer;
 }
+
+.health-bar {
+    display: flex;
+    gap: 4px;
+}
+
+.health-block {
+    flex: 1;
+    height: 14px;
+    border-radius: 4px;
+    background: #1f2937;
+}
+
+.health-block.full {
+    background: #22c55e;
+}
+
+.health-bar.low .health-block.full {
+  background: #ef4444;
+}

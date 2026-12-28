@@ -1,7 +1,13 @@
 import React from 'react';
 
+const MAX_HP = 100;
+const HIT_DAMAGE = 10;
 // Barra superior com controlos/estatísticas e indicadores permanentes de deteção
 export default function GameHud({ onExit, waveTitle, coreHp, score, hudDetection }) {
+
+  const maxHits = MAX_HP / HIT_DAMAGE;
+  const hitsLeft = Math.ceil(coreHp / HIT_DAMAGE);
+
   return (
     <>
       <header className="game-header">
@@ -22,6 +28,10 @@ export default function GameHud({ onExit, waveTitle, coreHp, score, hudDetection
           </span>
         </div>
       </header>
+
+      <div className={`health-bar ${hitsLeft <= 3 ? 'low' : ''}`}>
+        {Array.from({ length: maxHits }, (_, i) => (<div key={i} className={`health-block ${i < hitsLeft ? 'full' : ''}`} />))}
+      </div>
 
       <div className="detection-bar">
         <div className={`det-pill ${hudDetection.handDetected ? 'ok' : 'warn'}`}>

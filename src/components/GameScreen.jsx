@@ -2,8 +2,46 @@ import React, { useEffect, useRef, useState } from 'react';
 import { FilesetResolver, HandLandmarker, FaceLandmarker } from '@mediapipe/tasks-vision';
 import { VISION_WASM_URL, HAND_MODEL_URL, FACE_MODEL_URL } from '../constants/visionAndWaves';
 import { fetchWaveEnemies } from '../services/pokeApiService';
+import { unlockSound, playHit, playDefeat, playCoreDamage } from '../services/soundService';
 import GameHud from './GameHud';
 import CameraOverlay from './CameraOverlay';
+
+// Mola do núcleo: feedback visual quando o jogador puxa o mapa
+const CORE_PULL = 10; // força do puxão por píxel de mapa arrastado
+const CORE_STIFFNESS = 180; // rapidez com que o núcleo volta ao centro
+const CORE_DAMPING = 18; // travagem da oscilação
+const CORE_MAX_OFFSET = 18; // desvio máximo em píxeis
+
+// Gesto de agarrar: distâncias em relação ao tamanho da mão, para funcionar perto ou longe da câmara.
+// Os limites para largar são maiores do que os de agarrar, para o gesto não piscar.
+const GRAB_PINCH = 0.3;
+const GRAB_FIST = 1.4;
+const RELEASE_PINCH = 0.4;
+const RELEASE_FIST = 1.55;
+
+// Mira com a cabeça
+const AIM_RANGE = 1.7; // ângulo máximo para cada lado, em radianos (cerca de 97 graus)
+const AIM_SMOOTH_SECONDS = 0.1; // suavização: maior = mais estável mas mais lento
+const AIM_HOLD_MS = 800; // tempo que a mira se mantém se o rosto se perder
+
+// Inimigos e efeitos de impacto
+const SPAWN_DISTANCE = 340; // distância ao núcleo onde os inimigos aparecem
+const HIT_FLASH_MS = 120; // duração do clarão ao ser atingido
+const BURST_PARTICLES = 14; // pedaços da explosão ao ser derrotado
+const BURST_SECONDS = 0.45;
+const CORE_HURT_SECONDS = 0.4; // duração do tremor do núcleo ao sofrer dano
+
+// Diz se a mão está a agarrar (pinça ou mão fechada)
+function isGrabbing(lm, video, wasGrabbing) {
+  const dist = (a, b) =>
+    Math.hypot((lm[a].x - lm[b].x) * video.videoWidth, (lm[a].y - lm[b].y) * video.videoHeight);
+  const handSize = Math.max(1, dist(0, 9)); // do pulso à base do dedo médio
+  const pinch = dist(4, 8) / handSize;
+  const fist = dist(12, 0) / handSize;
+  return (
+    pinch < (wasGrabbing ? RELEASE_PINCH : GRAB_PINCH) || fist < (wasGrabbing ? RELEASE_FIST : GRAB_FIST)
+  );
+}
 
 // Componente do jogo: gere a câmara, o MediaPipe, o loop do canvas e a limpeza ao sair
 export default function GameScreen({ onExit }) {
@@ -40,13 +78,25 @@ export default function GameScreen({ onExit }) {
     grabbing: false,
 
     faceDetected: false,
-    headTurn: 0,
+    headTurn: 0, // valor suavizado, usado na mira
+    headTarget: 0, // último valor lido da câmara
+    lastFaceAt: 0,
 
     mapOffsetX: 0,
     mapOffsetY: 0,
 
+    // Desvio e velocidade do núcleo (apenas visual, não afeta tiros nem colisões)
+    coreOffsetX: 0,
+    coreOffsetY: 0,
+    coreVelX: 0,
+    coreVelY: 0,
+    coreHurt: 0, // 1 quando o núcleo sofre dano, desce até 0
+
     waveQueue: [],
+    waveLoad: null, // carregamento da próxima onda, em curso ou terminado
+    starting: false,
     enemies: [],
+    particles: [],
     lastSpawn: 0,
     lastShot: 0,
     score: 0,
@@ -149,6 +199,8 @@ export default function GameScreen({ onExit }) {
     stateRef.current.score = 0;
     stateRef.current.coreHp = 100;
     stateRef.current.enemies = [];
+    stateRef.current.particles = [];
+    stateRef.current.coreHurt = 0;
     stateRef.current.mapOffsetX = 0;
     stateRef.current.mapOffsetY = 0;
     stateRef.current.wave = 1;
@@ -160,11 +212,30 @@ export default function GameScreen({ onExit }) {
     setIsPlaying(true);
   };
 
+  // Botão da sobreposição: recomeça do zero na onda 1 ou após derrota; caso contrário
+  // continua para a onda seguinte, mantendo pontos e núcleo
+  const startWave = async () => {
+    const s = stateRef.current;
+    if (s.starting) return; // ignora cliques repetidos
+    s.starting = true;
+    unlockSound();
+
+    if (s.coreHp <= 0 || s.wave === 1) {
+      await startNewGame();
+    } else {
+      await s.waveLoad; // espera se a onda ainda estiver a carregar
+      s.isPlaying = true;
+      setIsPlaying(true);
+    }
+    s.starting = false;
+  };
+
   const runLoop = () => {
     let lastVideoTime = -1;
     let frameCount = 0;
+    let lastFrameTime = performance.now();
 
-    const tick = async (now) => {
+    const tick = (now) => {
       const video = videoRef.current;
       const canvas = canvasRef.current;
       const s = stateRef.current;
@@ -173,6 +244,8 @@ export default function GameScreen({ onExit }) {
         const ctx = canvas.getContext('2d');
         const w = canvas.width;
         const h = canvas.height;
+        const dt = Math.max(0, Math.min(0.05, (now - lastFrameTime) / 1000)); // segundos desde a última imagem
+        lastFrameTime = now;
 
         if (video.currentTime !== lastVideoTime) {
           lastVideoTime = video.currentTime;
@@ -186,15 +259,19 @@ export default function GameScreen({ onExit }) {
               const nx = 1 - lm[9].x;
               const ny = lm[9].y;
 
-              const pinchDist = Math.hypot(lm[4].x - lm[8].x, lm[4].y - lm[8].y);
-              const midDist = Math.hypot(lm[12].x - lm[0].x, lm[12].y - lm[0].y);
-              const isGrabGesture = pinchDist < 0.08 || midDist < 0.23;
+              const isGrabGesture = isGrabbing(lm, video, s.grabbing);
 
               if (s.handDetected && s.grabbing && isGrabGesture) {
                 const dx = (nx - s.prevHandX) * w * 1.35;
                 const dy = (ny - s.prevHandY) * h * 1.35;
+                const prevOffsetX = s.mapOffsetX;
+                const prevOffsetY = s.mapOffsetY;
                 s.mapOffsetX = Math.max(-220, Math.min(220, s.mapOffsetX + dx));
                 s.mapOffsetY = Math.max(-160, Math.min(160, s.mapOffsetY + dy));
+
+                // Puxa o núcleo só pelo que o mapa realmente andou (nada se já está no limite)
+                s.coreVelX += (s.mapOffsetX - prevOffsetX) * CORE_PULL;
+                s.coreVelY += (s.mapOffsetY - prevOffsetY) * CORE_PULL;
               }
 
               s.handDetected = true;
@@ -224,10 +301,12 @@ export default function GameScreen({ onExit }) {
               turn = Math.max(-1, Math.min(1, turn));
 
               s.faceDetected = true;
-              s.headTurn = turn;
+              s.headTarget = turn;
+              s.lastFaceAt = now;
             } else {
               s.faceDetected = false;
-              s.headTurn = 0;
+              // Mantém a mira por instantes; só depois volta ao centro
+              if (now - s.lastFaceAt > AIM_HOLD_MS) s.headTarget = 0;
             }
           }
 
@@ -246,6 +325,9 @@ export default function GameScreen({ onExit }) {
           }
         }
 
+        // Aproxima a mira do valor lido, sem saltos
+        s.headTurn += (s.headTarget - s.headTurn) * (1 - Math.exp(-dt / AIM_SMOOTH_SECONDS));
+
         // Fundo de vídeo espelhado
         ctx.save();
         ctx.scale(-1, 1);
@@ -256,19 +338,20 @@ export default function GameScreen({ onExit }) {
 
         const centerX = w / 2;
         const centerY = h / 2;
-        const aimAngle = -Math.PI / 2 + s.headTurn * 1.35;
+        const aimAngle = -Math.PI / 2 + s.headTurn * AIM_RANGE;
 
         if (s.isPlaying && s.coreHp > 0) {
-          const spawnInterval = Math.max(550, 1300 - s.wave * 75);
+          const spawnInterval = Math.max(550, 1300 - s.wave * 50);
           if (s.waveQueue.length > 0 && now - s.lastSpawn > spawnInterval) {
             s.lastSpawn = now;
             const entry = s.waveQueue.shift();
             const angle = Math.random() * Math.PI * 2;
-            const dist = 340;
+            // Aparece sempre à mesma distância do núcleo, mesmo com o mapa arrastado
             s.enemies.push({
               ...entry,
-              mx: Math.cos(angle) * dist,
-              my: Math.sin(angle) * dist,
+              mx: Math.cos(angle) * SPAWN_DISTANCE - s.mapOffsetX,
+              my: Math.sin(angle) * SPAWN_DISTANCE - s.mapOffsetY,
+              hitAt: -Infinity,
             });
           }
 
@@ -276,6 +359,8 @@ export default function GameScreen({ onExit }) {
             s.lastShot = now;
             const dirX = Math.cos(aimAngle);
             const dirY = Math.sin(aimAngle);
+            let anyHit = false;
+            let anyDefeat = false;
 
             for (let i = s.enemies.length - 1; i >= 0; i--) {
               const e = s.enemies[i];
@@ -288,7 +373,21 @@ export default function GameScreen({ onExit }) {
                 const perpDist = Math.abs(vx * dirY - vy * dirX);
                 if (perpDist < e.radius + 20) {
                   e.hp -= 1;
+                  e.hitAt = now;
+                  anyHit = true;
                   if (e.hp <= 0) {
+                    anyDefeat = true;
+                    for (let p = 0; p < BURST_PARTICLES; p++) {
+                      const pAngle = Math.random() * Math.PI * 2;
+                      const pSpeed = 60 + Math.random() * 140;
+                      s.particles.push({
+                        x: e.mx,
+                        y: e.my,
+                        vx: Math.cos(pAngle) * pSpeed,
+                        vy: Math.sin(pAngle) * pSpeed,
+                        life: 1,
+                      });
+                    }
                     s.enemies.splice(i, 1);
                     s.score += 20;
                     setScore(s.score);
@@ -296,19 +395,27 @@ export default function GameScreen({ onExit }) {
                 }
               }
             }
+
+            if (anyDefeat) playDefeat();
+            else if (anyHit) playHit();
           }
 
+          // Inimigos andam para o núcleo no ecrã, e não para o centro do mapa.
+          // speed é em píxeis por 1/60 de segundo, igual em qualquer ecrã.
           for (let i = s.enemies.length - 1; i >= 0; i--) {
             const e = s.enemies[i];
-            const toCenterX = -e.mx;
-            const toCenterY = -e.my;
-            const len = Math.hypot(toCenterX, toCenterY) || 1;
+            const toCoreX = -s.mapOffsetX - e.mx;
+            const toCoreY = -s.mapOffsetY - e.my;
+            const len = Math.hypot(toCoreX, toCoreY) || 1;
+            const step = Math.min(len, e.speed * dt * 60);
 
-            e.mx += (toCenterX / len) * e.speed;
-            e.my += (toCenterY / len) * e.speed;
+            e.mx += (toCoreX / len) * step;
+            e.my += (toCoreY / len) * step;
 
-            if (Math.hypot(e.mx, e.my) < 28) {
+            if (len - step < 28) {
               s.enemies.splice(i, 1);
+              s.coreHurt = 1;
+              playCoreDamage();
               s.coreHp = Math.max(0, s.coreHp - 10);
               setCoreHp(s.coreHp);
               if (s.coreHp <= 0) {
@@ -324,7 +431,7 @@ export default function GameScreen({ onExit }) {
             setWaveNumber(nextWave);
             s.isPlaying = false;
             setIsPlaying(false);
-            await loadWave(nextWave);
+            s.waveLoad = loadWave(nextWave); // carrega sem parar a imagem
           }
         }
 
@@ -348,12 +455,23 @@ export default function GameScreen({ onExit }) {
         }
 
         s.enemies.forEach((e) => {
+          const isFlashing = now - e.hitAt < HIT_FLASH_MS;
+          const scale = isFlashing ? 1.25 : 1; // cresce um pouco ao ser atingido
+
           if (e.img && e.img.complete && e.img.naturalWidth > 0) {
-            ctx.drawImage(e.img, e.mx - 22, e.my - 22, 44, 44);
+            const size = 44 * scale;
+            ctx.drawImage(e.img, e.mx - size / 2, e.my - size / 2, size, size);
+            if (isFlashing) {
+              // Soma a imagem a si própria para a tornar mais clara
+              ctx.globalCompositeOperation = 'lighter';
+              ctx.drawImage(e.img, e.mx - size / 2, e.my - size / 2, size, size);
+              ctx.drawImage(e.img, e.mx - size / 2, e.my - size / 2, size, size);
+              ctx.globalCompositeOperation = 'source-over';
+            }
           } else {
             ctx.beginPath();
-            ctx.arc(e.mx, e.my, e.radius, 0, Math.PI * 2);
-            ctx.fillStyle = '#f97316';
+            ctx.arc(e.mx, e.my, e.radius * scale, 0, Math.PI * 2);
+            ctx.fillStyle = isFlashing ? '#ffffff' : '#f97316';
             ctx.fill();
           }
 
@@ -363,9 +481,36 @@ export default function GameScreen({ onExit }) {
           ctx.fillText(`${e.name} (${e.hp})`, e.mx, e.my + 28);
         });
 
+        // Explosões dos inimigos derrotados
+        s.particles.forEach((p) => {
+          p.life -= dt / BURST_SECONDS;
+          p.x += p.vx * dt;
+          p.y += p.vy * dt;
+          if (p.life > 0) {
+            ctx.globalAlpha = p.life;
+            ctx.beginPath();
+            ctx.arc(p.x, p.y, 1 + 4 * p.life, 0, Math.PI * 2);
+            ctx.fillStyle = '#fde047';
+            ctx.fill();
+          }
+        });
+        ctx.globalAlpha = 1;
+        s.particles = s.particles.filter((p) => p.life > 0);
+
         ctx.restore();
 
-        // Feixe e núcleo central
+        // Mola que devolve o núcleo ao centro
+        s.coreVelX += (-CORE_STIFFNESS * s.coreOffsetX - CORE_DAMPING * s.coreVelX) * dt;
+        s.coreVelY += (-CORE_STIFFNESS * s.coreOffsetY - CORE_DAMPING * s.coreVelY) * dt;
+        s.coreOffsetX += s.coreVelX * dt;
+        s.coreOffsetY += s.coreVelY * dt;
+        const coreDist = Math.hypot(s.coreOffsetX, s.coreOffsetY);
+        if (coreDist > CORE_MAX_OFFSET) {
+          s.coreOffsetX *= CORE_MAX_OFFSET / coreDist;
+          s.coreOffsetY *= CORE_MAX_OFFSET / coreDist;
+        }
+
+        // Feixe (fixo no centro, onde os tiros são calculados) e núcleo
         ctx.save();
         ctx.translate(centerX, centerY);
         ctx.rotate(aimAngle);
@@ -378,9 +523,14 @@ export default function GameScreen({ onExit }) {
         ctx.fill();
         ctx.restore();
 
+        // O núcleo treme e fica vermelho quando sofre dano
+        s.coreHurt = Math.max(0, s.coreHurt - dt / CORE_HURT_SECONDS);
+        const shakeX = Math.sin(now * 0.07) * 9 * s.coreHurt;
+        const shakeY = Math.cos(now * 0.09) * 5 * s.coreHurt;
+
         ctx.beginPath();
-        ctx.arc(centerX, centerY, 24, 0, Math.PI * 2);
-        ctx.fillStyle = '#0284c7';
+        ctx.arc(centerX + s.coreOffsetX + shakeX, centerY + s.coreOffsetY + shakeY, 24, 0, Math.PI * 2);
+        ctx.fillStyle = s.coreHurt > 0 ? '#dc2626' : '#0284c7';
         ctx.fill();
         ctx.lineWidth = 2;
         ctx.strokeStyle = '#bae6fd';
@@ -430,7 +580,7 @@ export default function GameScreen({ onExit }) {
           coreHp={coreHp}
           waveNumber={waveNumber}
           onExit={onExit}
-          onStartWave={startNewGame}
+          onStartWave={startWave}
         />
       </div>
     </div>

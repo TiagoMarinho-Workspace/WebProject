@@ -1,6 +1,7 @@
 // URLs do WASM e dos modelos pré-treinados do MediaPipe Tasks Vision
+// A versão do WASM tem de ser igual à de @mediapipe/tasks-vision instalada (ver package-lock.json)
 export const VISION_WASM_URL =
-  'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm';
+  'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.2.3/wasm';
 
 export const HAND_MODEL_URL =
   'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task';
