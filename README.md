@@ -1,6 +1,6 @@
 # Dragging for Survival
 
-Jogo web interativo desenvolvido em React e Vite para a unidade curricular de **Programação e Desenvolvimento Web (LEDJD, 2.º ano, 2026/27)**. O jogador controla um mapa em forma de curral com as mãos e roda um feixe defensivo central com a cabeça para sobreviver às vagas de criaturas carregadas a partir da PokéAPI.
+Jogo web interativo desenvolvido em React e Vite para a unidade curricular de **Programação e Desenvolvimento Web (LEDJD, 2.º ano, 2026/27)**. O jogador controla um mapa em forma de curral com as mãos e roda um laser defensivo central com a cabeça para sobreviver às vagas de criaturas carregadas a partir da PokéAPI.
 
 ## Grupo e links
 
