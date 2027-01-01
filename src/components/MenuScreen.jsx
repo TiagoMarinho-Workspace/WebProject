@@ -1,7 +1,10 @@
 import React from 'react';
+import { useNavigate } from 'react-router-dom';
 
-// Ecrã inicial antes de abrir a câmara e entrar no jogo
-export default function MenuScreen({ onStart }) {
+// Main menu screen with navigation to gameplay, instructions, settings, and ranking
+export default function MenuScreen() {
+  const navigate = useNavigate();
+
   return (
     <div className="menu-screen">
       <h1>🛡️ Defesa do Mapa — PokéAPI</h1>
@@ -14,9 +17,20 @@ export default function MenuScreen({ onStart }) {
         levar os inimigos para o raio central. Vira a <strong>cabeça</strong> para a esquerda ou direita para rodar o
         raio.
       </p>
-      <button className="btn-primary" onClick={onStart}>
-        Entrar no Jogo
-      </button>
+      <div className="menu-actions">
+        <button className="btn-primary" onClick={() => navigate('/jogo')}>
+          Entrar no Jogo
+        </button>
+        <button className="btn-secondary" onClick={() => navigate('/como-jogar')}>
+          Como Jogar
+        </button>
+        <button className="btn-secondary" onClick={() => navigate('/definicoes')}>
+          Definições
+        </button>
+        <button className="btn-primary btn-gold" onClick={() => navigate('/ranking')}>
+          Ranking
+        </button>
+      </div>
     </div>
   );
 }

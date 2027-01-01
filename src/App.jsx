@@ -1,19 +1,45 @@
-import React, { useState } from 'react';
+import React from 'react';
+import { BrowserRouter, Route, Routes, useNavigate } from 'react-router-dom';
+import { GameProvider } from './context/GameContext';
+import RouteTransition from './components/RouteTransition';
 import MenuScreen from './components/MenuScreen';
+import HowToPlayScreen from './components/HowToPlayScreen';
+import SettingsScreen from './components/SettingsScreen';
 import GameScreen from './components/GameScreen';
-import './App.css';
+import RankingScreen from './components/RankingScreen';
 
-// Componente raiz: alterna entre o menu inicial e o ecrã do jogo
-export default function App() {
-  const [route, setRoute] = useState('menu'); // 'menu' | 'game'
+function AppRoutes() {
+  const navigate = useNavigate();
 
   return (
     <div className="app-container">
-      {route === 'menu' ? (
-        <MenuScreen onStart={() => setRoute('game')} />
-      ) : (
-        <GameScreen onExit={() => setRoute('menu')} />
-      )}
+      <RouteTransition />
+      <Routes>
+        <Route path="/" element={<MenuScreen />} />
+        <Route path="/como-jogar" element={<HowToPlayScreen />} />
+        <Route path="/definicoes" element={<SettingsScreen />} />
+        <Route
+          path="/jogo"
+          element={
+            <GameScreen
+              onExit={() => navigate('/')}
+              onOpenRanking={() => navigate('/ranking')}
+            />
+          }
+        />
+        <Route path="/ranking" element={<RankingScreen onBack={() => navigate('/')} />} />
+        <Route path="*" element={<MenuScreen />} />
+      </Routes>
     </div>
+  );
+}
+
+export default function App() {
+  return (
+    <GameProvider>
+      <BrowserRouter>
+        <AppRoutes />
+      </BrowserRouter>
+    </GameProvider>
   );
 }

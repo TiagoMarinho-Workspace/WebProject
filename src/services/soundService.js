@@ -1,7 +1,12 @@
 // Efeitos sonoros gerados pelo navegador (sem ficheiros de áudio)
-const SOUND_VOLUME = 0.12; // 0 desliga o som
+const DEFAULT_SOUND_VOLUME = 0.12;
+let soundVolume = DEFAULT_SOUND_VOLUME; // 0 desliga o som
 
 let audioCtx = null;
+
+export function setSoundEnabled(enabled) {
+  soundVolume = enabled ? DEFAULT_SOUND_VOLUME : 0;
+}
 
 // Os navegadores só permitem som depois de um clique, por isso é chamado no botão da onda
 export function unlockSound() {
@@ -15,7 +20,7 @@ export function unlockSound() {
 
 // Toca uma nota curta que desliza de uma frequência para outra
 function playTone(fromHz, toHz, seconds, type, loudness) {
-  if (!audioCtx || SOUND_VOLUME <= 0) return;
+  if (!audioCtx || soundVolume <= 0) return;
   const start = audioCtx.currentTime;
   const osc = audioCtx.createOscillator();
   const gain = audioCtx.createGain();
@@ -23,7 +28,7 @@ function playTone(fromHz, toHz, seconds, type, loudness) {
   osc.type = type;
   osc.frequency.setValueAtTime(fromHz, start);
   osc.frequency.exponentialRampToValueAtTime(toHz, start + seconds);
-  gain.gain.setValueAtTime(SOUND_VOLUME * loudness, start);
+  gain.gain.setValueAtTime(soundVolume * loudness, start);
   gain.gain.exponentialRampToValueAtTime(0.0001, start + seconds);
 
   osc.connect(gain).connect(audioCtx.destination);
